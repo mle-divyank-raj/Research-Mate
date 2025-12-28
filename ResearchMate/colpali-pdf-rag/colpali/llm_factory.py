@@ -33,12 +33,13 @@ class BaseLLMProvider(ABC):
         self.config = kwargs
     
     @abstractmethod
-    def generate(self, prompt: str, **kwargs) -> str:
+    def generate(self, prompt: str, images: Optional[List[Any]] = None, **kwargs) -> str:
         """
         Generate a response from the LLM.
         
         Args:
             prompt: Input prompt
+            images: Optional list of images (PIL Images or image dicts) for vision models
             **kwargs: Generation parameters (temperature, max_tokens, etc.)
             
         Returns:
@@ -46,9 +47,9 @@ class BaseLLMProvider(ABC):
         """
         pass
     
-    def __call__(self, prompt: str, **kwargs) -> str:
+    def __call__(self, prompt: str, images: Optional[List[Any]] = None, **kwargs) -> str:
         """Allow provider to be called directly"""
-        return self.generate(prompt, **kwargs)
+        return self.generate(prompt, images=images, **kwargs)
     
     def validate_config(self) -> bool:
         """Validate provider configuration. Override if needed."""
@@ -99,9 +100,12 @@ class OpenAIProvider(BaseLLMProvider):
             "top_p": kwargs.get("top_p", 1.0),
         }
     
-    def generate(self, prompt: str, **kwargs) -> str:
+    def generate(self, prompt: str, images: Optional[List[Any]] = None, **kwargs) -> str:
         """Generate response using OpenAI API"""
         params = {**self.default_params, **kwargs}
+        
+        # Note: OpenAI image support would go here if needed
+        # For now, images are not used in OpenAI provider
         
         response = self.client.chat.completions.create(
             model=self.model_name,
@@ -156,9 +160,12 @@ class GeminiProvider(BaseLLMProvider):
             "top_k": kwargs.get("top_k", 40),
         }
     
-    def generate(self, prompt: str, **kwargs) -> str:
+    def generate(self, prompt: str, images: Optional[List[Any]] = None, **kwargs) -> str:
         """Generate response using Gemini API"""
         config = {**self.generation_config, **kwargs}
+        
+        # Note: Gemini image support would go here if needed
+        # For now, images are not used in Gemini provider
         
         response = self.model.generate_content(
             prompt,
@@ -209,9 +216,12 @@ class GrokProvider(BaseLLMProvider):
             "top_p": kwargs.get("top_p", 1.0),
         }
     
-    def generate(self, prompt: str, **kwargs) -> str:
+    def generate(self, prompt: str, images: Optional[List[Any]] = None, **kwargs) -> str:
         """Generate response using Grok API"""
         params = {**self.default_params, **kwargs}
+        
+        # Note: Grok image support would go here if needed
+        # For now, images are not used in Grok provider
         
         response = self.client.chat.completions.create(
             model=self.model_name,
@@ -226,65 +236,64 @@ class GrokProvider(BaseLLMProvider):
 
 class OllamaProvider(BaseLLMProvider):
     """
-    Ollama local model provider (via HTTP API)
+    Ollama local model provider using official Python client
     
-    Supports any model available in Ollama (llama2, mistral, neural-chat, etc.)
+    Supports any model available in Ollama (llama2, mistral, qwen3-vl, etc.)
+    The Python client supports file paths directly for vision models!
     
     Prerequisites:
         1. Install Ollama from https://ollama.ai
         2. Run Ollama server: ollama serve
-        3. Pull your desired model: ollama pull llama2 (or your chosen model)
+        3. Pull your desired model: ollama pull qwen3-vl:4b (or your chosen model)
+        4. Install Python client: pip install ollama
     
     Example:
         >>> provider = OllamaProvider(
-        >>>     model_name="llama2",
-        >>>     base_url="http://localhost:11434"
+        >>>     model_name="qwen3-vl:4b",
+        >>>     host="http://localhost:11434"
         >>> )
-        >>> response = provider.generate("Explain machine learning")
+        >>> response = provider.generate("Analyze this image", 
+        >>>                              images=['/path/to/image.png'])
         
         >>> # With custom parameters
         >>> provider = OllamaProvider(
         >>>     model_name="mistral",
-        >>>     base_url="http://localhost:11434",
-        >>>     temperature=0.5,
-        >>>     top_k=40,
-        >>>     top_p=0.9
+        >>>     host="http://localhost:11434",
+        >>>     temperature=0.5
         >>> )
     """
     
     def __init__(
         self,
         model_name: str = "llama2",
-        base_url: str = "http://localhost:11434",
+        host: str = "http://localhost:11434",
         **kwargs
     ):
         super().__init__(model_name, **kwargs)
         
         try:
-            import requests
+            from ollama import Client
         except ImportError:
             raise ImportError(
-                "requests package required for Ollama. "
-                "Install: pip install requests"
+                "ollama package required. "
+                "Install: pip install ollama"
             )
         
-        self.base_url = base_url.rstrip('/')
-        self.endpoint = f"{self.base_url}/api/generate"
+        self.host = host
+        self.client = Client(host=host)
         
         # Test connection
         try:
-            response = requests.get(f"{self.base_url}/api/tags", timeout=5)
-            response.raise_for_status()
-            available_models = response.json().get('models', [])
-            model_names = [m['name'].split(':')[0] for m in available_models]
+            models = self.client.list()
+            available_models = [m['model'].split(':')[0] for m in models.get('models', [])]
             
-            if model_name not in model_names:
+            if model_name.split(':')[0] not in available_models:
                 print(f"⚠️  Warning: Model '{model_name}' not found in Ollama.")
-                print(f"   Available models: {', '.join(model_names)}")
+                print(f"   Available models: {', '.join(available_models)}")
                 print(f"   Pull it with: ollama pull {model_name}")
         except Exception as e:
             raise ConnectionError(
-                f"Cannot connect to Ollama at {self.base_url}. "
+                f"Cannot connect to Ollama at {self.host}. "
                 f"Make sure Ollama is running: ollama serve\n"
                 f"Error: {e}"
             )
@@ -293,50 +302,184 @@ class OllamaProvider(BaseLLMProvider):
             "temperature": kwargs.get("temperature", 0.7),
             "top_k": kwargs.get("top_k", 40),
             "top_p": kwargs.get("top_p", 0.9),
-            "num_predict": kwargs.get("num_predict", 256),
+            "num_predict": kwargs.get("num_predict", 1024),  # Increased from 256 to allow longer responses
         }
     
-    def generate(self, prompt: str, **kwargs) -> str:
-        """Generate response using Ollama API"""
-        import requests
+    def generate(self, prompt: str, images: Optional[List[Any]] = None, **kwargs) -> str:
+        """
+        Generate response using Ollama Python client with support for vision models.
         
+        The Ollama Python client handles file paths, URLs, and raw bytes automatically!
+        No need for base64 encoding - pass file paths directly.
+        
+        Args:
+            prompt: Input prompt text
+            images: Optional list of file paths or image dicts with 'image' key
+                   containing file paths. Client converts to appropriate format.
+            **kwargs: Additional generation parameters
+            
+        Returns:
+            Generated response text
+        """
         params = {**self.default_params, **kwargs}
         
-        payload = {
-            "model": self.model_name,
-            "prompt": prompt,
-            "stream": False,
-            "temperature": params["temperature"],
-            "top_k": params["top_k"],
-            "top_p": params["top_p"],
-            "num_predict": params["num_predict"],
-        }
+        # Extract file paths from images
+        image_paths = []
+        if images:
+            for img in images:
+                img_path = self._extract_image_path(img)
+                if img_path:
+                    image_paths.append(img_path)
         
         try:
-            response = requests.post(self.endpoint, json=payload, timeout=300)
-            response.raise_for_status()
-            
-            result = response.json()
-            return result.get("response", "").strip()
-        
-        except requests.exceptions.ConnectionError:
-            raise ConnectionError(
-                f"Cannot connect to Ollama at {self.base_url}. "
-                f"Start Ollama with: ollama serve"
-            )
-        except requests.exceptions.Timeout:
-            raise TimeoutError(
-                "Ollama request timed out. Try a smaller model or increase timeout."
-            )
+            # Build options for generation
+            options = {
+                "temperature": params["temperature"],
+                "top_k": params["top_k"],
+                "top_p": params["top_p"],
+                "num_predict": params["num_predict"],
+            }
+
+            do_stream = bool(kwargs.get("stream", False))
+
+            if do_stream:
+                # Return a generator that yields streaming events
+                def _stream_generator():
+                    final_response = ""
+                    try:
+                        # Suppress Ollama SDK debug printing to stdout
+                        import sys
+                        import io
+                        
+                        # Redirect stdout to suppress Ollama debug output
+                        old_stdout = sys.stdout
+                        sys.stdout = io.StringIO()
+                        
+                        try:
+                            stream_iter = self.client.generate(
+                                model=self.model_name,
+                                prompt=prompt,
+                                images=image_paths if image_paths else None,
+                                stream=True,
+                                options=options
+                            )
+
+                            for chunk in stream_iter:
+                                if isinstance(chunk, dict):
+                                    thinking = chunk.get("thinking")
+                                    resp = chunk.get("response")
+                                    if thinking:
+                                        yield {"type": "thinking", "text": str(thinking)}
+                                    if resp:
+                                        final_response = str(resp)
+                                else:
+                                    # Fallback: yield raw chunk as thinking
+                                    try:
+                                        yield {"type": "thinking", "text": str(chunk)}
+                                    except Exception:
+                                        yield {"type": "thinking", "text": repr(chunk)}
+                        finally:
+                            # Restore stdout
+                            sys.stdout = old_stdout
+
+                    except Exception as e:
+                        # Log streaming failure but don't raise; try non-stream fallback
+                        print(f"⚠️  Warning: Streaming error: {e}")
+
+                    # After streaming, if no final response, try non-stream call to fetch full result
+                    if not final_response:
+                        try:
+                            full = self.client.generate(
+                                model=self.model_name,
+                                prompt=prompt,
+                                images=image_paths if image_paths else None,
+                                stream=False,
+                                options=options,
+                            )
+                            resp_text = (full.get("response") or "").strip()
+                            thinking_text = (full.get("thinking") or "").strip()
+                            # Prefer response text, fallback to thinking if response is empty
+                            if resp_text:
+                                final_response = resp_text
+                            elif thinking_text:
+                                final_response = thinking_text
+                            
+                            # Warn if still empty
+                            if not final_response:
+                                print(f"⚠️  Warning: Ollama returned empty response. Prompt size: {len(prompt)} chars, Eval count likely exhausted. Try reducing --context-pages.")
+                        except Exception as e:
+                            print(f"⚠️  Warning: Non-streaming fallback error: {type(e).__name__}: {e}")
+
+                    # Always yield final response even if empty
+                    yield {"type": "response", "text": (final_response or "").strip()}
+
+                return _stream_generator()
+
+            else:
+                # Non-streaming (default) behaviour
+                response = self.client.generate(
+                    model=self.model_name,
+                    prompt=prompt,
+                    images=image_paths if image_paths else None,
+                    stream=False,
+                    options=options,
+                )
+
+                # Extract response text
+                response_text = (response.get("response") or "").strip()
+                if not response_text:
+                    print(f"⚠️  Warning: Empty response from Ollama. Prompt size: {len(prompt)} chars. Try reducing --context-pages or increasing num_predict.")
+                return response_text
+
         except Exception as e:
+            print(f"❌ Ollama API error: {e}")
             raise RuntimeError(f"Ollama API error: {e}")
+    
+    def _extract_image_path(self, image: Any) -> Optional[str]:
+        """
+        Extract file path from image input.
+        
+        Supports:
+        - Direct file path strings
+        - Dict with 'image' key containing path
+        
+        Args:
+            image: File path string or dict with 'image' key
+            
+        Returns:
+            File path string or None if invalid
+        """
+        try:
+            # Extract file path from dict if needed
+            if isinstance(image, dict) and 'image' in image:
+                file_path = image['image']
+            else:
+                file_path = image
+            
+            # Validate it's a string path
+            if isinstance(file_path, str):
+                from pathlib import Path
+                path_obj = Path(file_path)
+                
+                # Return the absolute path as string
+                if path_obj.exists():
+                    return str(path_obj.absolute())
+                else:
+                    print(f"Warning: Image file not found at {file_path}")
+                    return None
+            else:
+                print(f"Warning: Image is not a file path string: {type(file_path)}")
+                return None
+            
+        except Exception as e:
+            print(f"Warning: Failed to extract image path: {e}")
+            return None
     
     def validate_config(self) -> bool:
         """Validate Ollama connection and model availability"""
         try:
-            import requests
-            response = requests.get(f"{self.base_url}/api/tags", timeout=5)
-            return response.status_code == 200
+            self.client.list()
+            return True
         except:
             return False
 
@@ -405,9 +548,12 @@ class LocalLlamaProvider(BaseLLMProvider):
             "repetition_penalty": kwargs.get("repetition_penalty", 1.1),
         }
     
-    def generate(self, prompt: str, **kwargs) -> str:
+    def generate(self, prompt: str, images: Optional[List[Any]] = None, **kwargs) -> str:
         """Generate response using local Llama model"""
         import torch
+        
+        # Note: Local Llama doesn't use images in this implementation
+        # This would require a vision-enabled model like LLaVA
         
         gen_config = {**self.generation_config, **kwargs}
         
@@ -554,15 +700,15 @@ def create_llama_llm(
 
 def create_ollama_llm(
     model_name: str = "llama2",
-    base_url: str = "http://localhost:11434",
+    host: str = "http://localhost:11434",
     **kwargs
 ) -> OllamaProvider:
     """
     Quick setup for Ollama
     
     Args:
-        model_name: Ollama model name (llama2, mistral, neural-chat, etc.)
-        base_url: Ollama server URL (default: http://localhost:11434)
+        model_name: Ollama model name (llama2, mistral, neural-chat, qwen3-vl, etc.)
+        host: Ollama server URL (default: http://localhost:11434)
         **kwargs: Additional parameters (temperature, top_k, top_p, num_predict)
         
     Returns:
@@ -571,5 +717,9 @@ def create_ollama_llm(
     Example:
         >>> llm = create_ollama_llm(model_name="mistral")
         >>> response = llm.generate("What is AI?")
+        >>> 
+        >>> # With vision model
+        >>> llm = create_ollama_llm(model_name="qwen3-vl:4b")
+        >>> response = llm.generate("Describe this image", images=["/path/to/image.png"])
     """
-    return LLMFactory.create("ollama", model_name=model_name, base_url=base_url, **kwargs)
+    return LLMFactory.create("ollama", model_name=model_name, host=host, **kwargs)
