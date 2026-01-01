@@ -129,11 +129,12 @@ class PDFRagEngine:
         try:
             # Convert PDF to images
             images_path = f"{Path(pdf_path).parent}\\images\\{pdf_path.stem}"
+            if(Path(images_path).exists()):
+                return len(list(Path(images_path).glob("*.png")))
             #ensure directory exists
             Path(images_path).mkdir(parents=True, exist_ok=True)
             images = convert_from_path(str(pdf_path), dpi=dpi, thread_count=4)
             for i, image in enumerate(images):
-                image = image.resize((448, 448))
                 image_path = Path(images_path) / f"{i+1}.png"
                 image.save(image_path, "PNG")
         except Exception as e:
@@ -192,7 +193,7 @@ class PDFRagEngine:
             enriched_results = []
             for result in results:
                 # Find corresponding page
-                page_info = self._get_page_info(result['doc_id'], result['page'])
+                page_info = self._get_page_info(result['doc_id'], result['page'], result['page_path'])
                 
                 enriched_result = result.copy()
                 
@@ -212,11 +213,18 @@ class PDFRagEngine:
         except Exception as e:
             raise QueryError(f"Query failed: {e}")
     
-    def _get_page_info(self, doc_id: str, page_num: int) -> Optional[Dict[str, Any]]:
+    def _get_page_info(self, doc_id: str, page_num: int, page_path: str) -> Optional[Dict[str, Any]]:
         """Get page information by doc_id and page_num"""
-        for page in self.pages:
-            if page['doc_id'] == doc_id and page['page_num'] == page_num:
-                return page
+        # for page in self.pages:
+        #     if page['doc_id'] == doc_id and page['page_num'] == page_num:
+        #         return page
+        page: Dict[str, Any] = {}
+        if page_path:
+            page['image'] = Image.open(page_path)
+            page['doc_id'] = doc_id
+            page['page_num'] = page_num
+            page['page_path'] = page_path
+            return page
         return None
     
     def save(self, path: Union[str, Path]) -> None:

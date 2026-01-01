@@ -24,6 +24,14 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# Always suppress verbose HTTP client logging from third-party libraries
+# This prevents overwhelming output even in debug mode
+logging.getLogger("httpx").setLevel(logging.ERROR)
+logging.getLogger("httpcore").setLevel(logging.ERROR)
+logging.getLogger("ollama").setLevel(logging.ERROR)
+logging.getLogger("urllib3").setLevel(logging.ERROR)
+logging.getLogger("requests").setLevel(logging.ERROR)
+
 
 class PDFChatbotCLI:
     """Interactive CLI chatbot for PDF documents"""
@@ -267,7 +275,7 @@ class PDFChatbotCLI:
             start_time = time.time()
             
             # Get answer with sources
-            result = self.chat.ask_with_sources(question)
+            result = self.chat.ask_with_sources(question, stream=True)
             
             elapsed = time.time() - start_time
             
@@ -397,6 +405,12 @@ Environment Variables:
         default=0.9,
         help='Top-p for Ollama (default: 0.9)'
     )
+    llm_group.add_argument(
+        '--num-predict',
+        type=int,
+        default=1024,
+        help='Max tokens for Ollama output (default: 1024; reduce if running out of context)'
+    )
     
     # Embedding configuration
     embed_group = parser.add_argument_group('Embedding Configuration')
@@ -453,8 +467,8 @@ Environment Variables:
     proc_group.add_argument(
         '--context-pages',
         type=int,
-        default=3,
-        help='Number of pages to use as context (default: 3)'
+        default=2,
+        help='Number of pages to use as context (default: 2 to avoid token limits)'
     )
     proc_group.add_argument(
         '--dpi',
@@ -474,7 +488,14 @@ Environment Variables:
     
     # Configure logging
     if args.debug:
-        logging.getLogger().setLevel(logging.DEBUG)
+        # Enable debug for the application, but keep third-party logs suppressed
+        logging.getLogger(__name__).setLevel(logging.DEBUG)
+        # Still suppress third-party verbose output even in debug mode
+        logging.getLogger("httpx").setLevel(logging.ERROR)
+        logging.getLogger("httpcore").setLevel(logging.ERROR)
+        logging.getLogger("ollama").setLevel(logging.ERROR)
+        logging.getLogger("urllib3").setLevel(logging.ERROR)
+        logging.getLogger("requests").setLevel(logging.ERROR)
     
     # Prepare LLM configuration
     llm_config = {
@@ -496,6 +517,7 @@ Environment Variables:
         llm_config['base_url'] = args.ollama_url
         llm_config['top_k'] = args.top_k
         llm_config['top_p'] = args.top_p
+        llm_config['num_predict'] = args.num_predict
     
     # Prepare vector store configuration
     store_config = {}

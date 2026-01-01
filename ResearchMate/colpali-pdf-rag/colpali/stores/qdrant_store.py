@@ -90,29 +90,47 @@ class QdrantVectorStore(BaseVectorStore):
     
     def add_embeddings(
         self,
-        embeddings: List[PageEmbedding]
+        embeddings: List[PageEmbedding],
+        batch_size: int = 5
     ) -> None:
-        points = []
-        for page_emb in embeddings:
-            point_id = str(uuid.uuid4())
-            payload = {
-                'doc_id': page_emb.pdf_name,
-                'page_num': page_emb.page_number,
-                'page_path': page_emb.page_path
-            }
-            
-            points.append(
-                self.PointStruct(
-                    id=point_id,
-                    vector=page_emb.embedding,
-                    payload=payload
-                )
-            )
+        """
+        Add embeddings to Qdrant in batches to avoid connection timeouts.
         
-        self.client.upsert(
-            collection_name=self.collection_name,
-            points=points
-        )
+        Args:
+            embeddings: List of PageEmbedding objects
+            batch_size: Number of embeddings to upload per batch (default: 5)
+        """
+        # Process embeddings in batches
+        for batch_start in range(0, len(embeddings), batch_size):
+            batch_end = min(batch_start + batch_size, len(embeddings))
+            batch = embeddings[batch_start:batch_end]
+            
+            points = []
+            for page_emb in batch:
+                point_id = str(uuid.uuid4())
+                payload = {
+                    'doc_id': page_emb.pdf_name,
+                    'page_num': page_emb.page_number,
+                    'page_path': page_emb.page_path
+                }
+                
+                points.append(
+                    self.PointStruct(
+                        id=point_id,
+                        vector=page_emb.embedding,
+                        payload=payload
+                    )
+                )
+            
+            # Upsert this batch
+            self.client.upsert(
+                collection_name=self.collection_name,
+                points=points
+            )
+            
+            logging.getLogger(__name__).info(
+                f"Uploaded {batch_end}/{len(embeddings)} embeddings to Qdrant"
+            )
     
     def search(
         self,
@@ -152,7 +170,7 @@ class QdrantVectorStore(BaseVectorStore):
             page_num = payload.get('page_num') or payload.get('page') or payload.get('pageNumber') or payload.get('p')
             pdf_path = payload.get('pdf_path') or payload.get('pdf') or payload.get('document')
             text_content = payload.get('text_content') or payload.get('text') or payload.get('content') or ""
-
+            page_path = payload.get('page_path') or payload.get('page') or payload.get('pagePath') or ""
             if doc_id is None or page_num is None:
                 logging.getLogger(__name__).warning(
                     "Qdrant search result missing expected payload keys. payload keys: %s",
@@ -163,6 +181,7 @@ class QdrantVectorStore(BaseVectorStore):
                 'doc_id': doc_id,
                 'page': page_num,
                 'pdf_path': pdf_path,
+                'page_path': page_path,
                 'score': getattr(result, 'score', None),
                 'text': text_content,
                 'raw_payload': payload,

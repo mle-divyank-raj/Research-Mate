@@ -63,6 +63,8 @@ Cite specific pages when referencing information."""
         include_history: bool = True,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        stream: bool = False,
+        stream_callback: Optional[Callable[[Dict[str, str]], None]] = None,
         **kwargs
     ) -> str:
         """
@@ -71,6 +73,7 @@ Cite specific pages when referencing information."""
         Args:
             question: User question
             include_history: Include conversation history in prompt
+            include_images: Include page images for VLM models
             temperature: Override default temperature
             max_tokens: Override default max tokens
             **kwargs: Additional LLM parameters
@@ -78,11 +81,15 @@ Cite specific pages when referencing information."""
         Returns:
             Generated response
         """
-        # Retrieve relevant pages
-        results = self.rag.query(question, top_k=self.context_pages)
+        include_images: bool = self.enrich_with_image()
+        include_text: bool = self.enrich_with_text(),
+        # Retrieve relevant pages with optional images
+        results = self.rag.query(question, top_k=self.context_pages, return_images=include_images, return_text=include_text)
         
         # Build context with excerpts and citations
         context_parts = []
+        images = []  # Collect image paths for VLM
+        
         for i, r in enumerate(results, 1):
             context_part = f"[Source {i}]"
             if self.include_metadata:
@@ -94,6 +101,16 @@ Cite specific pages when referencing information."""
                 if len(r['text']) > 500:
                     excerpt += "..."
                 context_part += f"\nExcerpt: {excerpt}"
+            
+            # Collect image path separately for VLM - use page_path from vector store
+            if include_images and 'page_path' in r and r['page_path']:
+                images.append({
+                    'image': r['page_path'],  # Use the file path directly
+                    'source': i,
+                    'doc_id': r['doc_id'],
+                    'page': r['page']
+                })
+                context_part += f"\n[Refer to Image {i} for visual context]"
             
             context_parts.append(context_part)
         
@@ -126,20 +143,67 @@ Answer:"""
             gen_kwargs['max_tokens'] = max_tokens
         gen_kwargs.update(kwargs)
         
-        # Call LLM (handles both providers and functions)
+        # Call LLM - support streaming from providers that return a generator
+        response_text = ""
+
         if isinstance(self.llm, BaseLLMProvider):
-            response = self.llm.generate(prompt, **gen_kwargs)
+            if stream:
+                # Request a generator from the provider
+                if include_images and images:
+                    stream_gen = self.llm.generate(prompt, images=images, stream=True, **gen_kwargs)
+                else:
+                    stream_gen = self.llm.generate(prompt, stream=True, **gen_kwargs)
+
+                # Consume generator events
+                try:
+                    for event in stream_gen:
+                        if isinstance(event, dict):
+                            ev_type = event.get('type')
+                            txt = event.get('text', '')
+                            if ev_type == 'thinking':
+                                if stream_callback:
+                                    stream_callback({'type': 'thinking', 'text': txt})
+                                else:
+                                    print(txt, end='', flush=True)
+                            elif ev_type == 'response':
+                                response_text = txt
+                                if stream_callback:
+                                    stream_callback({'type': 'response', 'text': txt})
+                                else:
+                                    print('\n' + txt)
+                        else:
+                            # Fallback: print raw event
+                            if stream_callback:
+                                stream_callback({'type': 'thinking', 'text': str(event)})
+                            else:
+                                print(str(event), end='', flush=True)
+                except Exception as e:
+                    # If streaming fails, attempt a non-streaming call with stream=False to get string, not generator
+                    try:
+                        if include_images and images:
+                            response_text = self.llm.generate(prompt, images=images, stream=False, **gen_kwargs)
+                        else:
+                            response_text = self.llm.generate(prompt, stream=False, **gen_kwargs)
+                    except Exception:
+                        raise
+            else:
+                if include_images and images:
+                    response_text = self.llm.generate(prompt, images=images, **gen_kwargs)
+                else:
+                    response_text = self.llm.generate(prompt, **gen_kwargs)
         else:
-            response = self.llm(prompt)
-        
+            # Non-provider callable (no streaming support)
+            response_text = self.llm(prompt)
+
         # Store in history
         self.conversation_history.append({
             'q': question,
-            'a': response,
-            'sources': results
+            'a': response_text,
+            'sources': results,
+            'images': images if include_images else []
         })
-        
-        return response
+
+        return response_text
     
     def ask_with_sources(
         self,
@@ -200,6 +264,14 @@ Answer:"""
             new_llm: New LLM provider or callable
         """
         self.llm = new_llm
+        
+    def enrich_with_image(self):
+        """Enable or disable image enrichment.""" # Move this in the LLM or RAG Embedding model
+        return True
+    
+    def enrich_with_text(self):
+        """Enable or disable text enrichment.""" # Move this in the LLM or RAG Embedding model
+        return False
 
 
 def create_pdf_chat(
